@@ -1,0 +1,100 @@
+# Copilot Instructions — Azure Builder Playground
+
+## Pre-Flight Checks
+
+Before doing any work on the user's first prompt, run these checks silently and fix anything missing:
+
+### 1. Dependencies
+Check if `node_modules/` exists. If not, run `npm install` automatically.
+
+### 2. Dev Server
+Check if the Vite dev server is running (port 5173). If not, start it with `npm run dev` in a background terminal.
+
+### 3. Experiment Metadata
+Check if `experiment.json` still has the default placeholder values (`"My Experiment"` / `"A playground for rapid prototyping"`). If so, infer a name and description from the user's first prompt and update the file automatically. For example:
+- "Build me a VM overview page" → `{ "name": "Virtual Machine Overview", "description": "Azure VM resource overview page prototype" }`
+- "Create a storage account browse page" → `{ "name": "Storage Account Browser", "description": "Browse and manage storage accounts" }`
+
+### 4. Storybook MCP (Mandatory)
+Storybook MCP is the primary documentation and discovery source for Azure Portal components. Before building any page or UI:
+1. Verify Storybook MCP is running by calling `getComponentList`.
+2. If it's not available, stop and tell the user (see below).
+3. Call `getComponentsProps` for every component you plan to use — **read the Storybook documentation first** to understand props, variants, usage patterns, and best practices before writing any code. This is especially important for greenfield builds and when modifying existing designs.
+4. Import components **and themes** from `@azure-fluent-storybook/components` (an npm package already in the project's dependencies). Both components and themes are exported from this single package.
+5. Only drop to raw `@fluentui/react-components` for elements that have no equivalent in `@azure-fluent-storybook/components`.
+
+### 5. MCP Server Availability
+If you attempt to use Storybook MCP tools and they aren't available, tell the user:
+> "The Storybook MCP server isn't running. Open the Command Palette (`Cmd+Shift+P`), type **MCP: List Servers**, and click **Start** next to **storybook**."
+
+If you attempt to use Playwright MCP tools and they aren't available, tell the user:
+> "The Playwright MCP server isn't running. Open the Command Palette (`Cmd+Shift+P`), type **MCP: List Servers**, and click **Start** next to **playwright**."
+
+If the user's prompt involves a Figma URL or mentions Figma and the Figma MCP tools aren't available, tell the user:
+> "The Figma MCP server isn't running. Open the Command Palette (`Cmd+Shift+P`), type **MCP: List Servers**, and click **Start** next to **figma**. You'll need a Figma API key — get one at figma.com/developers."
+
+### 6. Page Creation Gate
+When the user asks to "make this", "build this", "create a page", or provides a screenshot of a UI to recreate:
+1. **STOP** — do NOT write any `.tsx` file directly.
+2. Read the page-builder skill at `.github/skills/page-builder/SKILL.md`.
+3. Follow its full pipeline: generate `.schema.json` first, validate it, then generate the component.
+4. Skipping the schema step is never acceptable.
+
+**WRONG — never do this:**
+```
+User: "Build me a VM overview page"
+Agent: *immediately creates src/main/index.tsx with hand-written JSX*
+```
+```
+User: "Make this" (attaches screenshot)
+Agent: *writes a .tsx file without producing a .schema.json first*
+```
+```
+User: "Create a storage account page"
+Agent: *generates .schema.json but skips validation and jumps straight to .tsx*
+```
+
+**RIGHT — always do this:**
+```
+User: "Build me a VM overview page"
+Agent:
+  1. Reads .github/skills/page-builder/SKILL.md
+  2. Queries Storybook MCP for component APIs
+  3. Creates VmOverview.schema.json
+  4. Runs `python pipeline.py VmOverview.schema.json` to validate
+  5. Generates VmOverview.tsx from the validated schema
+  6. Runs page-review skill (token audit → component audit → visual analysis)
+  7. Fixes all High-priority findings before presenting to user
+```
+
+## Workspace Conventions
+
+- Each repo is a single experiment with one `src/main/` and optional `src/variations/`
+- The shell (`src/shell/App.tsx`) auto-discovers all versions via `import.meta.glob` — never manually register pages
+- **Storybook-first**: Before writing any component code, call `getComponentList` and `getComponentsProps` from Storybook MCP. **Read the Storybook docs for each component** to understand its API, variants, best practices, and gotchas — then import the component from `@azure-fluent-storybook/components`. Use composed/template components (PageHeader, CommandBar, FilterBar, DataGrid, SideNavigation, Azure Container, Resource List Page, etc.) instead of building from raw Fluent primitives. Only drop to raw `@fluentui/react-components` for elements that have no Storybook equivalent.
+- **Component imports**: `@azure-fluent-storybook/components` for shared Azure Portal components **and** themes — this is a real npm package installed via `package.json`
+- Use `@fluentui/react-components` for UI primitives and `makeStyles` + `tokens` for styling
+- Never hardcode colors, fonts, or spacing — always use Fluent tokens
+- Variation names use kebab-case
+
+## Azure URL Handling
+
+When the user's prompt contains an Azure Portal URL (anything matching `portal.azure.com`, `azure.microsoft.com`, or similar Microsoft domains):
+
+### Why Playwright, not VS Code's browser
+VS Code's integrated browser blocks authentication flows from Microsoft/Entra ID accounts. Azure Portal pages require sign-in, so the built-in browser will fail. **Always use Playwright** to open Azure URLs.
+
+### Procedure
+1. **Launch Playwright in headed (non-headless) mode** so the user can see the browser window and authenticate.
+2. Navigate to the Azure URL.
+3. **Pause and tell the user:**
+   > "A browser window has opened. Please sign in with your Azure account. Let me know once you're on the page you want me to capture."
+4. **Wait for the user to confirm** they've signed in and the page has loaded.
+5. Take a screenshot and/or snapshot of the page to use as the design reference.
+6. Close the browser or keep it open if the user needs to navigate to additional pages.
+
+### Important
+- **Never** attempt to open Azure URLs in VS Code's integrated browser or an iframe.
+- **Never** try to automate the Microsoft login flow — let the user authenticate manually in the headed browser.
+- If Playwright MCP is not running, prompt the user to start it before proceeding.
+- The user may need to navigate through the portal (click into a resource, switch tabs) before the page is ready to capture — wait for their confirmation.
